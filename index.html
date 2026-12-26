@@ -802,7 +802,7 @@
           <input type="file" id="frontInput" accept="image/*" onchange="handleFileSelect('front')" />
         </label>
         <label class="file-box" id="backLabel">
-          <strong>裏（右上小窓）</strong><br /><span id="backName">PNG / GIFを選択 / ドロップ</span>
+          <strong>裏（右上小窓・任意）</strong><br /><span id="backName">PNG / GIFを選択 / ドロップ</span>
           <input type="file" id="backInput" accept="image/*" onchange="handleFileSelect('back')" />
         </label>
       </div>
@@ -1511,34 +1511,46 @@
         statusEl.textContent = "日付を選択してください。";
         return;
       }
-      if (!frontDataUrl || !backDataUrl) {
-        statusEl.textContent = "表と裏の2枚の画像を選択してください。";
+      if (!frontDataUrl && !backDataUrl) {
+        statusEl.textContent = "少なくとも1枚の画像を選択してください。";
         return;
       }
+
+      const finalFrontDataUrl = frontDataUrl || backDataUrl;
+      const finalBackDataUrl = frontDataUrl && backDataUrl ? backDataUrl : null;
 
       const btn = document.getElementById("uploadBtn");
       btn.disabled = true;
 
       try {
         const stamp = Date.now();
-        const frontExt = getExtensionFromDataUrl(frontDataUrl);
-        const backExt = getExtensionFromDataUrl(backDataUrl);
-        const frontPath = `photos/${dateVal}_${stamp}_front.${frontExt}`;
-        const backPath = `photos/${dateVal}_${stamp}_back.${backExt}`;
+        const totalSteps = finalBackDataUrl ? 3 : 2;
+        let currentStep = 1;
 
-        statusEl.textContent = "1/3 表の画像をアップロード中...";
+        const frontExt = getExtensionFromDataUrl(finalFrontDataUrl);
+        const frontPath = `photos/${dateVal}_${stamp}_front.${frontExt}`;
+
+        statusEl.textContent = `${currentStep}/${totalSteps} 表の画像をアップロード中...`;
         await githubRequest(frontPath, "PUT", {
           message: `Upload front ${dateVal}`,
-          content: frontDataUrl.split(",")[1]
+          content: finalFrontDataUrl.split(",")[1]
         });
+        currentStep++;
 
-        statusEl.textContent = "2/3 裏の画像をアップロード中...";
-        await githubRequest(backPath, "PUT", {
-          message: `Upload back ${dateVal}`,
-          content: backDataUrl.split(",")[1]
-        });
+        let backPath = "";
+        if (finalBackDataUrl) {
+          const backExt = getExtensionFromDataUrl(finalBackDataUrl);
+          backPath = `photos/${dateVal}_${stamp}_back.${backExt}`;
 
-        statusEl.textContent = "3/3 カレンダーデータを更新中...";
+          statusEl.textContent = `${currentStep}/${totalSteps} 裏の画像をアップロード中...`;
+          await githubRequest(backPath, "PUT", {
+            message: `Upload back ${dateVal}`,
+            content: finalBackDataUrl.split(",")[1]
+          });
+          currentStep++;
+        }
+
+        statusEl.textContent = `${currentStep}/${totalSteps} カレンダーデータを更新中...`;
         const existing = await githubRequest("posts.json");
         let posts = [];
         let sha = null;
@@ -1550,12 +1562,15 @@
         }
 
         posts = posts.filter((p) => p.date !== dateVal);
-        posts.push({
+        const newPost = {
           date: dateVal,
           front: frontPath,
-          back: backPath,
           memo: memoVal
-        });
+        };
+        if (backPath) {
+          newPost.back = backPath;
+        }
+        posts.push(newPost);
 
         posts.sort((a, b) => b.date.localeCompare(a.date));
 
@@ -1580,6 +1595,15 @@
         setTimeout(() => {
           closeModal("postModal");
           statusEl.textContent = "";
+          frontDataUrl = null;
+          backDataUrl = null;
+          document.getElementById("frontInput").value = "";
+          document.getElementById("backInput").value = "";
+          document.getElementById("frontName").textContent = "PNG / GIFを選択 / ドロップ";
+          document.getElementById("backName").textContent = "PNG / GIFを選択 / ドロップ";
+          document.getElementById("frontLabel").classList.remove("ready");
+          document.getElementById("backLabel").classList.remove("ready");
+          document.getElementById("postMemo").value = "";
         }, 1200);
       } catch (err) {
         statusEl.textContent = `エラー: ${err.message}`;
@@ -1638,29 +1662,36 @@
         return;
       }
 
-      const mainSrc = isSwappedView ? post.back : post.front;
-      const subSrc = isSwappedView ? post.front : post.back;
+      const hasBack = Boolean(post.back);
+      const mainSrc = (isSwappedView && hasBack) ? post.back : post.front;
+      const subSrc = (isSwappedView && hasBack) ? post.front : post.back;
 
       const applyContent = () => {
         const [, m, d] = post.date.split("-");
         dateEl.textContent = `${Number(m)}/${Number(d)}`;
         memoEl.textContent = post.memo || "";
 
-        cardEl.innerHTML = `
-          <img class="main-img" src="${mainSrc}" alt="main" />
-          <div class="sub-pip" title="ドラッグで移動・ダブルクリックで初期位置・クリックで表裏入れ替え">
-            <img src="${subSrc}" alt="sub" />
-          </div>
-        `;
+        if (hasBack) {
+          cardEl.innerHTML = `
+            <img class="main-img" src="${mainSrc}" alt="main" />
+            <div class="sub-pip" title="ドラッグで移動・ダブルクリックで初期位置・クリックで表裏入れ替え">
+              <img src="${subSrc}" alt="sub" />
+            </div>
+          `;
 
-        const subPip = cardEl.querySelector(".sub-pip");
-        if (customPipPos) {
-          subPip.style.left = `${customPipPos.left}px`;
-          subPip.style.top = `${customPipPos.top}px`;
-          subPip.style.right = "auto";
+          const subPip = cardEl.querySelector(".sub-pip");
+          if (customPipPos) {
+            subPip.style.left = `${customPipPos.left}px`;
+            subPip.style.top = `${customPipPos.top}px`;
+            subPip.style.right = "auto";
+          }
+
+          setupPipDragAndSwap(cardEl, subPip);
+        } else {
+          cardEl.innerHTML = `
+            <img class="main-img" src="${mainSrc}" alt="main" />
+          `;
         }
-
-        setupPipDragAndSwap(cardEl, subPip);
       };
 
       if (withFade) {
@@ -1856,9 +1887,12 @@
             thumb.className = "day-thumb" + (post ? " has-post" : "") + (dateKey === selectedDateStr ? " active" : "");
 
             if (post) {
+              const subHtml = post.back
+                ? `<div class="t-sub"><img src="${post.back}" alt="" loading="lazy" /></div>`
+                : "";
               thumb.innerHTML = `
                 <img class="t-main" src="${post.front}" alt="${dateKey}" loading="lazy" />
-                <div class="t-sub"><img src="${post.back}" alt="" loading="lazy" /></div>
+                ${subHtml}
               `;
               thumb.addEventListener("click", () => {
                 selectedDateStr = dateKey;
@@ -1897,3 +1931,4 @@
   </script>
 </body>
 </html>
+```[cite: 1]
